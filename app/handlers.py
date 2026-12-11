@@ -10,16 +10,9 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (
-    ChatMemberUpdated,
-    CopyTextButton,
-    ErrorEvent,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-)
+from aiogram.types import ChatMemberUpdated, ErrorEvent, Message
 
-from . import prompts
+from . import prompts, websearch
 from .ollama_client import OllamaError
 from .render import StreamRenderer, keep_typing, md_to_tg_html
 from .state import state
@@ -39,82 +32,41 @@ logger_router = Router(name="logger")
 
 _PERIOD_RE = re.compile(r"^(\d+)\s*([hdm])?$", re.IGNORECASE)
 
-
-def _copy_board(items: list[tuple[str, str]], per_row: int = 3) -> InlineKeyboardMarkup:
-    """Кнопки-ярлыки: нажал — команда в буфере обмена, ничего не отправляется."""
-    rows: list[list[InlineKeyboardButton]] = []
-    for i in range(0, len(items), per_row):
-        rows.append(
-            [
-                InlineKeyboardButton(text=label[:64], copy_text=CopyTextButton(text=cmd))
-                for label, cmd in items[i : i + per_row]
-            ]
-        )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-HELP_BOARD = _copy_board(
-    [
-        ("/fic", "/fic"),
-        ("/saga", "/saga"),
-        ("/roast", "/roast"),
-        ("/stats", "/stats"),
-        ("/last", "/last"),
-        ("/cancel", "/cancel"),
-        ("/style", "/style"),
-        ("/spice", "/spice"),
-        ("/topic here", "/topic here"),
-        ("/model", "/model"),
-        ("/chatid", "/chatid"),
-        ("/ping", "/ping"),
-    ]
-)
-
-SPICE_BOARD = _copy_board(
-    [
-        ("🌶1 мягко", "/spice 1"),
-        ("🌶2 жёстко", "/spice 2"),
-        ("🌶3 ядерно", "/spice 3"),
-    ]
-)
-
-TOPIC_BOARD = _copy_board([("/topic here", "/topic here"), ("/topic off", "/topic off")], 2)
-
-
-def _style_board() -> InlineKeyboardMarkup:
-    items = [(g.title, f"/style {g.key}") for g in prompts.GENRES]
-    items.append(("🎲 случайно", "/style random"))
-    return _copy_board(items, per_row=2)
-
 HELP_TEXT = """<b>Шенсю — летописец вашего чата</b>
 Он читает переписку и превращает её в злой абсурдный фанфик. Все получают по заслугам.
 Работает в группах: добавь меня и отключи privacy mode в @BotFather.
 
+<i>Любую команду ниже можно не набирать: тапни по ней — она скопируется в буфер.</i>
+
 <b>Основное</b>
-/fic — фанфик по последним сообщениям
-/fic 500 — по последним 500
-/fic 6h — за последние 6 часов
-/fic 2d — за последние 2 дня
-/saga — большая сага с хроникой (для длинных периодов)
-/last — последний опус
-/cancel — остановить генерацию
+<code>/fic</code> — фанфик по последним сообщениям
+<code>/fic 500</code> — по последним 500
+<code>/fic 6h</code> — за последние 6 часов
+<code>/fic 2d</code> — за последние 2 дня
+<code>/saga</code> — большая сага с хроникой (для длинных периодов)
+<code>/last</code> — последний опус
+<code>/cancel</code> — остановить генерацию
 
 <b>Разбор конкретного человека</b>
-/roast — ответь на его сообщение и вызови
-/roast @nickname — досье по нику
+<code>/roast</code> — ответь на его сообщение и вызови
+<code>/roast @nickname</code> — досье по нику
+
+<b>Поиск и факты</b>
+<code>/search стих Баратынского</code> — справка из Википедии, Викицитатника и Викитеки
+Непонятные имена и цитаты из переписки Шенсю проверяет сам перед фанфиком.
 
 <b>Настройки чата</b>
-/style — жанр (random или конкретный)
-/spice 1|2|3 — жёсткость (1 мягко, 3 ядерно)
-/window 200 — сколько сообщений брать по умолчанию
-/topic here — писать фанфики в эту ветку (не засоряя чат)
+<code>/style</code> — жанр (random или конкретный)
+<code>/spice 1|2|3</code> — жёсткость (1 мягко, 3 ядерно)
+<code>/window 200</code> — сколько сообщений брать по умолчанию
+<code>/topic here</code> — писать фанфики в эту ветку (не засоряя чат)
 
 <b>Служебное</b>
-/stats — статистика периода
-/model — какие модели установлены
-/setmodel имя — сменить модель (админ)
-/chatid — id этого чата
-/ping — жива ли Ollama"""
+<code>/stats</code> — статистика периода
+<code>/model</code> — какие модели установлены
+<code>/setmodel имя</code> — сменить модель (админ)
+<code>/chatid</code> — id этого чата
+<code>/ping</code> — жива ли Ollama"""
 
 START_TEXT = """Привет. Я — Шенсю, летописец этого чата.
 
@@ -122,9 +74,10 @@ START_TEXT = """Привет. Я — Шенсю, летописец этого �
 Каждый получит своё. Кто-то — тёплое место в сюжете. Кто-то — позорную смерть
 в первой главе. Кто именно — я не скажу. Сами догадаетесь.
 
-Жми /help, чтобы увидеть команды. И да: добавь меня в группу и либо сделай
-администратором, либо отключи privacy mode в @BotFather (/setprivacy → Disable),
-иначе я не увижу вашу переписку и буду писать фанфики про пустоту."""
+Жми <code>/help</code>, чтобы увидеть команды (тап по команде копирует её).
+И да: добавь меня в группу и либо сделай администратором, либо отключи privacy mode
+в @BotFather (/setprivacy → Disable), иначе я не увижу вашу переписку и буду писать
+фанфики про пустоту."""
 
 
 # --------------------------------------------------------------------- helpers
@@ -178,6 +131,58 @@ async def _out(message: Message) -> tuple[int, int | None, int | None]:
     return chat_id, target, None
 
 
+async def _research(transcript: str, participants: list) -> list[websearch.Fact]:
+    """Спросить у модели, что в переписке стоит проверить, и принести справку."""
+    if not state.settings.search_enabled:
+        return []
+    try:
+        raw = await asyncio.wait_for(
+            state.ollama.chat_once(
+                prompts.build_research_messages(transcript),
+                temperature=0.1,
+                num_predict=120,
+                num_ctx=4096,
+            ),
+            timeout=90,
+        )
+    except (OllamaError, asyncio.TimeoutError) as exc:
+        log.info("Research skipped: %s", exc)
+        return []
+
+    terms = prompts.parse_research_terms(raw)
+    if not terms:
+        return []
+    names = {p.name.lower() for p in participants if p.name}
+    log.info("Research: %s", "; ".join(terms))
+    terms = [term for term in terms if not _mentions_participant(term, names)]
+    if not terms:
+        return []
+
+    facts: list[websearch.Fact] = []
+    # Последовательно: Викимедиа злится на параллельные запросы с одного IP.
+    for term in terms:
+        with contextlib.suppress(Exception):
+            facts.extend(await websearch.search(term, proxy=state.settings.search_proxy))
+
+    seen: set[tuple[str, str]] = set()
+    unique: list[websearch.Fact] = []
+    for fact in facts:
+        key = (fact.title.lower(), fact.source)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(fact)
+    return unique[:5]
+
+
+def _mentions_participant(term: str, names: set[str]) -> bool:
+    """Грубая проверка: не пытаемся ли мы гуглить самих участников чата."""
+    stems = {word[:3] for name in names for word in name.lower().split() if len(word) >= 4}
+    if not stems:
+        return False
+    return any(word[:3] in stems for word in term.lower().split() if len(word) >= 4)
+
+
 async def _style(chat_id: int) -> str:
     return await state.db.get_setting(chat_id, "style", "random") or "random"
 
@@ -212,7 +217,8 @@ def _edit_interval(message: Message) -> float:
 async def _busy(message: Message) -> bool:
     if state.lock(message.chat.id).locked():
         await message.reply(
-            "⏳ Шенсю ещё строчит предыдущий опус. Дождись или напиши /cancel."
+            "⏳ Шенсю ещё строчит предыдущий опус. Дождись или напиши <code>/cancel</code>.",
+            parse_mode="HTML",
         )
         return True
     return False
@@ -249,7 +255,6 @@ async def cmd_start(message: Message) -> None:
         START_TEXT,
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=HELP_BOARD,
     )
 
 
@@ -259,7 +264,39 @@ async def cmd_help(message: Message) -> None:
         HELP_TEXT,
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=HELP_BOARD,
+    )
+
+
+@router.message(Command("search"))
+async def cmd_search(message: Message, command: CommandObject) -> None:
+    query = _period_arg(command)
+    if not query:
+        await message.reply(
+            "🔎 Напиши запрос: <code>/search стих Баратынского</code>\n"
+            "Ищу в Википедии, Викицитатнике и Викитеке — без облачных сервисов.",
+            parse_mode="HTML",
+        )
+        return
+
+    facts = await websearch.search(query, proxy=state.settings.search_proxy)
+    if not facts:
+        await message.reply(
+            f"🔎 По запросу «{escape(query)}» ничего внятного не нашёл. Переформулируй.",
+            parse_mode="HTML",
+        )
+        return
+
+    parts = [f"🔎 <b>{escape(query)}</b>"]
+    for fact in facts[:4]:
+        title = escape(fact.title)
+        head = f'<a href="{escape(fact.url)}">{title}</a>' if fact.url else f"<b>{title}</b>"
+        parts.append(
+            f"{head}\n{escape(websearch.cut(fact.text, 450))}\n<i>{escape(fact.source)}</i>"
+        )
+    await message.reply(
+        "\n\n".join(parts),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
     )
 
 
@@ -267,11 +304,10 @@ async def cmd_help(message: Message) -> None:
 async def cmd_chatid(message: Message) -> None:
     chat_id = message.chat.id
     await message.reply(
-        f"chat_id: <code>{chat_id}</code>\n"
+        f"chat_id: <code>{chat_id}</code> — тапни, чтобы скопировать\n"
         f"тип: {message.chat.type}\n"
         f"название: {escape(message.chat.title or message.chat.full_name or '—')}",
         parse_mode="HTML",
-        reply_markup=_copy_board([("Скопировать id", str(chat_id))], per_row=1),
     )
 
 
@@ -280,7 +316,8 @@ async def cmd_ping(message: Message) -> None:
     alive = await state.ollama.is_alive()
     if not alive:
         await message.reply(
-            "💀 Ollama не отвечает. Запусти `ollama serve` и проверь OLLAMA_URL в .env."
+            "💀 Ollama не отвечает. Запусти <code>ollama serve</code> и проверь OLLAMA_URL в .env.",
+            parse_mode="HTML",
         )
         return
     try:
@@ -335,7 +372,7 @@ async def cmd_cancel(message: Message) -> None:
 async def cmd_last(message: Message) -> None:
     fics = await state.db.last_fics(message.chat.id, 1)
     if not fics:
-        await message.reply("Я тут ещё ничего не сочинял. Начни с /fic.")
+        await message.reply("Я тут ещё ничего не сочинял. Начни с <code>/fic</code>.", parse_mode="HTML")
         return
     fic = fics[0]
     text = fic["text"]
@@ -368,9 +405,8 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
                 "🪶 Фанфики пишутся туда, где меня позвали.\n\n"
                 "Хочешь отдельную ветку, чтобы не засорять чат: зайди в неё и напиши "
                 "<code>/topic here</code>. Читать я при этом продолжу весь чат.\n"
-                "/topic off — вернуть как было.",
+                "<code>/topic off</code> — вернуть как было.",
                 parse_mode="HTML",
-                reply_markup=TOPIC_BOARD,
             )
         else:
             await message.reply(
@@ -379,7 +415,6 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
                 f"<code>/topic here</code> — переключить на эту ветку\n"
                 f"<code>/topic off</code> — вернуть в текущую",
                 parse_mode="HTML",
-                reply_markup=TOPIC_BOARD,
             )
         return
 
@@ -401,7 +436,9 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
         thread_id = message.message_thread_id or 0
         if thread_id == 0:
             await message.reply(
-                "Ты в общей ветке. Зайди в ту, куда складывать фанфики, и повтори /topic here."
+                "Ты в общей ветке. Зайди в ту, куда складывать фанфики, и повтори "
+                "<code>/topic here</code>.",
+                parse_mode="HTML",
             )
             return
         await state.db.set_setting(chat_id, "out_thread", str(thread_id))
@@ -419,10 +456,10 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
 
     await message.reply(
         "Не понял. Варианты:\n"
-        "/topic here — писать в эту ветку\n"
-        "/topic off — писать туда, где позвали\n"
-        "/topic — что сейчас настроено",
-        reply_markup=TOPIC_BOARD,
+        "<code>/topic here</code> — писать в эту ветку\n"
+        "<code>/topic off</code> — писать туда, где позвали\n"
+        "<code>/topic</code> — что сейчас настроено",
+        parse_mode="HTML",
     )
 
 
@@ -528,9 +565,8 @@ async def cmd_style(message: Message, command: CommandObject) -> None:
         await message.reply(
             f"🎭 Сейчас: <b>{escape(current_title)}</b>\n\n"
             f"Сменить:\n{prompts.genre_list_text()}\n"
-            f"/style random — пусть Шенсю решает сам",
+            f"<code>/style random</code> — пусть Шенсю решает сам",
             parse_mode="HTML",
-            reply_markup=_style_board(),
         )
         return
     if arg == prompts.RANDOM_STYLE:
@@ -538,7 +574,7 @@ async def cmd_style(message: Message, command: CommandObject) -> None:
         await message.reply("🎲 Жанр теперь случайный. Как и ваши шансы выглядеть достойно.")
         return
     if arg not in prompts.GENRE_BY_KEY:
-        await message.reply("Такого жанра нет. Посмотри /style без аргументов.")
+        await message.reply("Такого жанра нет. Посмотри <code>/style</code> без аргументов.", parse_mode="HTML")
         return
     await state.db.set_setting(chat_id, "style", arg)
     await message.reply(f"🎭 Жанр закреплён: <b>{escape(prompts.GENRE_BY_KEY[arg].title)}</b>", parse_mode="HTML")
@@ -551,9 +587,10 @@ async def cmd_spice(message: Message, command: CommandObject) -> None:
         current = await _spice(message.chat.id)
         await message.reply(
             f"🌶 Текущая жёсткость: <b>{current}/3</b>\n"
-            f"1 — мягкая ирония\n2 — жёсткий стёб\n3 — ядерно",
+            f"<code>/spice 1</code> — мягкая ирония\n"
+            f"<code>/spice 2</code> — жёсткий стёб\n"
+            f"<code>/spice 3</code> — ядерно",
             parse_mode="HTML",
-            reply_markup=SPICE_BOARD,
         )
         return
     if not arg.isdigit() or not 1 <= int(arg) <= 3:
@@ -597,7 +634,7 @@ async def cmd_model(message: Message) -> None:
     for name in models:
         lines.append(("✅ " if name == current else "▫️ ") + escape(name))
     lines.append("")
-    lines.append("Сменить: /setmodel имя")
+    lines.append("Сменить: <code>/setmodel имя</code>")
     await message.reply("\n".join(lines), parse_mode="HTML")
 
 
@@ -608,7 +645,7 @@ async def cmd_setmodel(message: Message, command: CommandObject, bot: Bot) -> No
         return
     name = _period_arg(command)
     if not name:
-        await message.reply("Напиши так: /setmodel qwen2.5:7b")
+        await message.reply("Напиши так: <code>/setmodel qwen2.5:7b</code>", parse_mode="HTML")
         return
     try:
         models = await state.ollama.list_models()
@@ -654,9 +691,20 @@ async def _generate(message: Message, rows: list, *, saga: bool) -> None:
     )
     period = period_label(rows, tz)
 
+    facts_text = ""
     lock = state.lock(chat_id)
     async with lock:
         state.tasks[chat_id] = asyncio.current_task()  # type: ignore[assignment]
+        if settings.search_enabled:
+            probe = await message.reply("🔎 Проверяю имена и цитаты из переписки…")
+            try:
+                facts = await _research(transcript, participants)
+                if facts:
+                    facts_text = websearch.format_for_prompt(facts)
+            finally:
+                with contextlib.suppress(TelegramBadRequest):
+                    await probe.delete()
+
         renderer = StreamRenderer(
             bot,
             out_chat,
@@ -698,6 +746,7 @@ async def _generate(message: Message, rows: list, *, saga: bool) -> None:
                     hate=hate,
                     period=period,
                     total_messages=len(rows),
+                    facts=facts_text,
                 )
                 num_predict = 2400
             else:
@@ -712,6 +761,7 @@ async def _generate(message: Message, rows: list, *, saga: bool) -> None:
                     total_messages=len(rows),
                     words=650,
                     chapters=4,
+                    facts=facts_text,
                 )
                 num_predict = 1600
 
@@ -888,7 +938,7 @@ async def on_my_chat_member(update: ChatMemberUpdated, bot: Bot) -> None:
             "👋 Я Шенсю, летописец этого чата. Читаю переписку и пишу по ней злые фанфики.\n\n"
             "<b>Чтобы я видел всё</b>, сделай меня администратором или отключи privacy mode "
             "в @BotFather (/setprivacy → Disable). Иначе я увижу только команды и буду "
-            "писать про пустоту.\n\n/help — что я умею.",
+            "писать про пустоту.\n\n<code>/help</code> — что я умею.",
             parse_mode="HTML",
         )
 

@@ -33,10 +33,14 @@ class Settings:
     tz_name: str
     db_path: Path
     tg_proxy: str = ""
+    search_enabled: bool = True
+    search_proxy: str = ""
     stream_edit_interval: float = 3.0
     tz: ZoneInfo = field(init=False)
 
     def __post_init__(self) -> None:
+        if not self.search_proxy:
+            self.search_proxy = self.tg_proxy
         try:
             self.tz = ZoneInfo(self.tz_name)
         except Exception:
@@ -62,4 +66,6 @@ def load_settings() -> Settings:
         tz_name=os.getenv("TZ", "Europe/Moscow").strip() or "Europe/Moscow",
         db_path=db_path,
         tg_proxy=os.getenv("TG_PROXY", "").strip(),
+        search_enabled=os.getenv("SEARCH_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"),
+        search_proxy=os.getenv("SEARCH_PROXY", "").strip(),
     )

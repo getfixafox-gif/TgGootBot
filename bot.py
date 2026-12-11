@@ -22,6 +22,7 @@ COMMANDS = [
     BotCommand(command="fic", description="Фанфик по последним сообщениям"),
     BotCommand(command="saga", description="Большая сага с хроникой"),
     BotCommand(command="roast", description="Досье на человека (ответом на сообщение)"),
+    BotCommand(command="search", description="Справка из Википедии и Викитеки"),
     BotCommand(command="stats", description="Статистика периода"),
     BotCommand(command="style", description="Жанр фанфика"),
     BotCommand(command="spice", description="Жёсткость 1–3"),

@@ -198,13 +198,18 @@ Telegram-бот, который читает переписку и превра�
 
 ## Публикация на GitHub
 
-Репозиторий уже инициализирован, первый коммит сделан. `.env`, база и логи в
-`.gitignore`, так что токен никуда не утечёт. Осталось создать пустой репозиторий
-на GitHub и связать с ним:
+Репозиторий: **https://github.com/getfixafox-gif/TgGootBot**
+
+- `main` — стабильная версия;
+- `dev` — текущая работа, оттуда же pull request в `main`:
+  https://github.com/getfixafox-gif/TgGootBot/compare/main...dev
+
+`.env`, база и логи в `.gitignore`, так что токен в репозиторий не попадает.
+Обновить после правок:
 
 ```
-git remote add origin https://github.com/ТВОЙ_НИК/TgGood.git
-git push -u origin main
+git push origin dev
+git checkout main && git merge dev && git push origin main
 ```
 
 Если Git попросит пароль — это не пароль аккаунта, а Personal Access Token

@@ -10,7 +10,14 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import ChatMemberUpdated, ErrorEvent, Message
+from aiogram.types import (
+    ChatMemberUpdated,
+    CopyTextButton,
+    ErrorEvent,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from . import prompts
 from .ollama_client import OllamaError
@@ -31,6 +38,53 @@ router = Router(name="commands")
 logger_router = Router(name="logger")
 
 _PERIOD_RE = re.compile(r"^(\d+)\s*([hdm])?$", re.IGNORECASE)
+
+
+def _copy_board(items: list[tuple[str, str]], per_row: int = 3) -> InlineKeyboardMarkup:
+    """Кнопки-ярлыки: нажал — команда в буфере обмена, ничего не отправляется."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(items), per_row):
+        rows.append(
+            [
+                InlineKeyboardButton(text=label[:64], copy_text=CopyTextButton(text=cmd))
+                for label, cmd in items[i : i + per_row]
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+HELP_BOARD = _copy_board(
+    [
+        ("/fic", "/fic"),
+        ("/saga", "/saga"),
+        ("/roast", "/roast"),
+        ("/stats", "/stats"),
+        ("/last", "/last"),
+        ("/cancel", "/cancel"),
+        ("/style", "/style"),
+        ("/spice", "/spice"),
+        ("/topic here", "/topic here"),
+        ("/model", "/model"),
+        ("/chatid", "/chatid"),
+        ("/ping", "/ping"),
+    ]
+)
+
+SPICE_BOARD = _copy_board(
+    [
+        ("🌶1 мягко", "/spice 1"),
+        ("🌶2 жёстко", "/spice 2"),
+        ("🌶3 ядерно", "/spice 3"),
+    ]
+)
+
+TOPIC_BOARD = _copy_board([("/topic here", "/topic here"), ("/topic off", "/topic off")], 2)
+
+
+def _style_board() -> InlineKeyboardMarkup:
+    items = [(g.title, f"/style {g.key}") for g in prompts.GENRES]
+    items.append(("🎲 случайно", "/style random"))
+    return _copy_board(items, per_row=2)
 
 HELP_TEXT = """<b>Шенсю — летописец вашего чата</b>
 Он читает переписку и превращает её в злой абсурдный фанфик. Все получают по заслугам.
@@ -191,21 +245,33 @@ def _split_chunks(text: str, size: int) -> list[str]:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
-    await message.reply(START_TEXT, parse_mode="HTML", disable_web_page_preview=True)
+    await message.reply(
+        START_TEXT,
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+        reply_markup=HELP_BOARD,
+    )
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    await message.reply(HELP_TEXT, parse_mode="HTML", disable_web_page_preview=True)
+    await message.reply(
+        HELP_TEXT,
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+        reply_markup=HELP_BOARD,
+    )
 
 
 @router.message(Command("chatid"))
 async def cmd_chatid(message: Message) -> None:
+    chat_id = message.chat.id
     await message.reply(
-        f"chat_id: <code>{message.chat.id}</code>\n"
+        f"chat_id: <code>{chat_id}</code>\n"
         f"тип: {message.chat.type}\n"
         f"название: {escape(message.chat.title or message.chat.full_name or '—')}",
         parse_mode="HTML",
+        reply_markup=_copy_board([("Скопировать id", str(chat_id))], per_row=1),
     )
 
 
@@ -304,6 +370,7 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
                 "<code>/topic here</code>. Читать я при этом продолжу весь чат.\n"
                 "/topic off — вернуть как было.",
                 parse_mode="HTML",
+                reply_markup=TOPIC_BOARD,
             )
         else:
             await message.reply(
@@ -312,6 +379,7 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
                 f"<code>/topic here</code> — переключить на эту ветку\n"
                 f"<code>/topic off</code> — вернуть в текущую",
                 parse_mode="HTML",
+                reply_markup=TOPIC_BOARD,
             )
         return
 
@@ -353,7 +421,8 @@ async def cmd_topic(message: Message, command: CommandObject, bot: Bot) -> None:
         "Не понял. Варианты:\n"
         "/topic here — писать в эту ветку\n"
         "/topic off — писать туда, где позвали\n"
-        "/topic — что сейчас настроено"
+        "/topic — что сейчас настроено",
+        reply_markup=TOPIC_BOARD,
     )
 
 
@@ -461,6 +530,7 @@ async def cmd_style(message: Message, command: CommandObject) -> None:
             f"Сменить:\n{prompts.genre_list_text()}\n"
             f"/style random — пусть Шенсю решает сам",
             parse_mode="HTML",
+            reply_markup=_style_board(),
         )
         return
     if arg == prompts.RANDOM_STYLE:
@@ -483,6 +553,7 @@ async def cmd_spice(message: Message, command: CommandObject) -> None:
             f"🌶 Текущая жёсткость: <b>{current}/3</b>\n"
             f"1 — мягкая ирония\n2 — жёсткий стёб\n3 — ядерно",
             parse_mode="HTML",
+            reply_markup=SPICE_BOARD,
         )
         return
     if not arg.isdigit() or not 1 <= int(arg) <= 3:

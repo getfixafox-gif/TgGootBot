@@ -678,8 +678,10 @@ async def _generate(message: Message, rows: list, *, saga: bool) -> None:
         messages=len(rows),
         text=text,
     )
+    spice_word = {1: "мягко", 2: "жёстко", 3: "ядерно"}[spice]
     meta = (
-        f"📖 {len(rows)} сообщ. · {period} · {genre.title} · {ollama.model} · 🌶{spice}"
+        f"📖 {len(rows)} сообщ. · {period}\n"
+        f"🎭 {genre.title} · 🌶 жёсткость {spice}/3 ({spice_word}) · {ollama.model}"
     )
     with contextlib.suppress(TelegramBadRequest):
         await bot.send_message(
